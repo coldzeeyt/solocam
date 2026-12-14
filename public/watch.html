@@ -55,7 +55,56 @@ const dbg = document.getElementById("debug");
 let ws = null, live = false, endReason = "lost", vdec = null, waitKey = true;
 let frames = 0, shownFps = 0, lastFrameAt = 0, hadFrame = false, brbOn = false, tele = null;
 let adec = null, acodec = null, arate = 48000, actx = null, nextT = 0;
-window.__stats = { frames: 0, audio: 0, codec: null, brb: false, pill: "" };
+window.__stats = { frames: 0, audio: 0, codec: null, brb: false, pill: "", buffer: 0 };
+
+// ---------- smoothing buffer ----------
+// Every frame and audio chunk carries the time the phone captured it. We play them back at that
+// timing, a little behind, so uneven cell data doesn't show up as slow motion then fast-forward.
+// The delay adjusts itself to how bumpy the connection is. The phone's Steady toggle holds back more.
+let STEADY = false;
+const minDelay = () => (STEADY ? 1500 : 150), maxDelay = () => (STEADY ? 3000 : 1500);
+let arrivals = [], baseline = null, target = 250, offset = null;
+const frameQueue = [];
+function resetClock() {
+  arrivals = []; baseline = null; offset = null; target = minDelay() + 100; nextT = 0;
+  while (frameQueue.length) frameQueue.shift().close();
+}
+function noteArrival(tsUs) {
+  const now = performance.now(), d = now - tsUs / 1000;
+  arrivals.push([now, d]);
+  while (arrivals.length && now - arrivals[0][0] > 10000) arrivals.shift();
+  let mn = Infinity; for (const a of arrivals) if (a[1] < mn) mn = a[1];
+  baseline = mn;
+  const jit = arrivals.map((a) => a[1] - mn).sort((x, y) => x - y);
+  const p95 = jit[Math.floor(jit.length * 0.95)] || 0;
+  target = Math.min(maxDelay(), Math.max(minDelay(), p95 + 80));
+  if (offset == null) offset = baseline + target;
+  // Arrived later than its slot: take one short pause now instead of a long stretch of slow motion.
+  const late = now - (tsUs / 1000 + offset);
+  if (late > 0) offset += late + 40;
+}
+function playTime(tsUs) { return tsUs / 1000 + offset; }
+function steerOffset() {
+  if (baseline == null || offset == null) return;
+  const diff = baseline + target - offset;
+  offset += Math.max(-1.2, Math.min(3, diff * 0.03)); // drift slowly so the speed change can't be seen
+}
+let lastTick = 0;
+function renderTick() {
+  lastTick = performance.now();
+  steerOffset();
+  if (offset == null || !frameQueue.length) return;
+  const now = performance.now();
+  let show = null;
+  while (frameQueue.length && playTime(frameQueue[0].timestamp) <= now) { if (show) show.close(); show = frameQueue.shift(); }
+  if (!show) return;
+  if (cv.width !== show.displayWidth || cv.height !== show.displayHeight) { cv.width = show.displayWidth; cv.height = show.displayHeight; }
+  ctx2d.drawImage(show, 0, 0);
+  show.close();
+  frames++; window.__stats.frames++; lastFrameAt = now; hadFrame = true;
+}
+(function raf() { renderTick(); requestAnimationFrame(raf); })();
+setInterval(() => { if (performance.now() - lastTick > 50) renderTick(); }, 16);
 
 async function caps() {
   const ok = [];
@@ -73,8 +122,9 @@ function connect() {
   ws.onmessage = (ev) => {
     if (typeof ev.data === "string") {
       const m = JSON.parse(ev.data);
-      if (m.t === "live") { live = m.live; endReason = m.reason || "lost"; if (!live && endReason === "ended") { hadFrame = false; clearScreen(); } }
+      if (m.t === "live") { if (m.live && !live) resetClock(); live = m.live; endReason = m.reason || "lost"; if (!live && endReason === "ended") { hadFrame = false; clearScreen(); } }
       if (m.t === "showstatus") document.body.classList.toggle("showstatus", !!m.on);
+      if (m.t === "steady") STEADY = !!m.on;
       if (m.t === "tele") tele = m;
       if (m.t === "scene" && meld) { try { meld.showScene(m.id); } catch {} }
       return;
@@ -101,10 +151,8 @@ function handle(buf) {
     if (vdec && vdec.state !== "closed") vdec.close();
     vdec = new VideoDecoder({
       output: (frame) => {
-        if (cv.width !== frame.displayWidth || cv.height !== frame.displayHeight) { cv.width = frame.displayWidth; cv.height = frame.displayHeight; }
-        ctx2d.drawImage(frame, 0, 0);
-        frame.close();
-        frames++; window.__stats.frames++; lastFrameAt = performance.now(); hadFrame = true;
+        frameQueue.push(frame);
+        while (frameQueue.length > 150) frameQueue.shift().close();
       },
       error: () => { waitKey = true; askKey(); vdec = null; },
     });
@@ -118,8 +166,9 @@ function handle(buf) {
   if (type === T_VCHUNK) {
     if (!vdec || vdec.state !== "configured") return;
     if (waitKey && !key) return;
-    if (vdec.decodeQueueSize > 4) { waitKey = true; askKey(); return; }
+    if (vdec.decodeQueueSize > 45) { waitKey = true; askKey(); return; } // only if truly stuck: bursts are normal on cell data
     waitKey = false;
+    noteArrival(ts);
     vdec.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: ts, data: payload }));
     return;
   }
@@ -130,7 +179,7 @@ function handle(buf) {
     adec = null;
     if (acodec === "opus" && "AudioDecoder" in window) {
       adec = new AudioDecoder({
-        output: (ad) => { const out = new Float32Array(ad.numberOfFrames); ad.copyTo(out, { planeIndex: 0, format: "f32-planar" }); play(out, ad.sampleRate); ad.close(); },
+        output: (ad) => { const out = new Float32Array(ad.numberOfFrames); ad.copyTo(out, { planeIndex: 0, format: "f32-planar" }); play(out, ad.sampleRate, ad.timestamp); ad.close(); },
         error: () => {},
       });
       adec.configure({ codec: "opus", sampleRate: c.sampleRate, numberOfChannels: c.channels || 1 });
@@ -145,13 +194,13 @@ function handle(buf) {
       const pcm = new Int16Array(payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength));
       const out = new Float32Array(pcm.length);
       for (let i = 0; i < pcm.length; i++) out[i] = pcm[i] / 32768;
-      play(out, arate);
+      play(out, arate, ts);
     }
   }
 }
 
-// Audio plays ~120 ms behind arrival; if it drifts past 400 ms it snaps back.
-function play(samples, rate) {
+// Audio is placed on the same timeline as the video, so they stay in sync.
+function play(samples, rate, tsUs) {
   if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
   if (actx.state === "suspended") { actx.resume().catch(() => {}); document.getElementById("sound").style.display = "flex"; return; }
   document.getElementById("sound").style.display = "none";
@@ -159,10 +208,13 @@ function play(samples, rate) {
   buf.copyToChannel(samples, 0);
   const src = actx.createBufferSource();
   src.buffer = buf; src.connect(actx.destination);
+  if (offset == null) return;
   const now = actx.currentTime;
-  if (nextT < now + 0.03 || nextT > now + 0.4) nextT = now + 0.12;
-  src.start(nextT);
-  nextT += buf.duration;
+  let start = now + (playTime(tsUs) - performance.now()) / 1000;
+  if (Math.abs(start - nextT) < 0.04) start = nextT; // keep chunks back to back, no clicks
+  if (start < now + 0.005) return;                  // too late to play cleanly: skip it
+  src.start(start);
+  nextT = start + buf.duration;
 }
 document.addEventListener("click", () => { if (actx) actx.resume(); document.getElementById("sound").style.display = "none"; });
 
@@ -192,7 +244,8 @@ let statTick = 0;
 setInterval(() => {
   shownFps = frames; frames = 0;
   if (live && performance.now() - lastFrameAt > 3000) askKey();
-  dbg.textContent = !live ? "Waiting for phone…" : `Live · ${cv.width}×${cv.height} · ${shownFps} fps${meld ? " · Meld connected" : ""}`;
+  dbg.textContent = !live ? "Waiting for phone…" : `Live · ${cv.width}×${cv.height} · ${shownFps} fps · ${Math.round(target)} ms buffer${meld ? " · Meld connected" : ""}`;
+  window.__stats.buffer = Math.round(target);
   if (++statTick % 2 === 0) sendJSON({ t: "vstats", fps: shownFps, buffering: brbOn, meld: !!meld });
 }, 1000);
 

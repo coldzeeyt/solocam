@@ -55,7 +55,8 @@ let lastTele = null;         // phone battery / network / bitrate
 let lastScenes = null;       // Meld scene list, reported by a watch page running inside Meld
 let lastViewerStats = null;  // fps the PC is actually getting
 let endedOnPurpose = false;
-let showStatus = false;       // phone's "PC status" toggle: show the status label on the watch page
+let showStatus = false;
+let steady = false;            // phone's "Steady" toggle: bigger smoothing buffer on the watch page       // phone's "PC status" toggle: show the status label on the watch page
 
 function toAllJSON(obj, withViewers = true) {
   const s = JSON.stringify(obj);
@@ -125,6 +126,7 @@ function onConnect(ws, role) {
         if (m.t === "tele") { m.at = Date.now(); lastTele = m; toAllJSON(m); }
         if (m.t === "end") { endedOnPurpose = true; }
         if (m.t === "showstatus") { showStatus = !!m.on; toAllJSON({ t: "showstatus", on: showStatus }); }
+        if (m.t === "steady") { steady = !!m.on; toAllJSON({ t: "steady", on: steady }); }
         if (m.t === "scene" && typeof m.id === "string") toAllJSON({ t: "scene", id: m.id.slice(0, 64) });
         return;
       }
@@ -149,6 +151,7 @@ function onConnect(ws, role) {
   viewers.add(ws);
   sendJSON(ws, { t: "live", live: !!sender, reason: endedOnPurpose ? "ended" : "lost" });
   sendJSON(ws, { t: "showstatus", on: showStatus });
+  sendJSON(ws, { t: "steady", on: steady });
   if (lastTele) sendJSON(ws, lastTele);
   if (lastVideoConfig) ws.send(lastVideoConfig);
   if (lastAudioConfig) ws.send(lastAudioConfig);

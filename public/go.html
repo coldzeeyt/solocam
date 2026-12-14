@@ -78,6 +78,7 @@
     <option value="high">High</option>
   </select>
   <button id="pcstatus">PC status</button>
+  <button id="steady">Steady</button>
   <button id="setupbtn">Setup</button>
   <button id="go">Go live</button>
 </div>
@@ -100,7 +101,7 @@ if (params.get("key")) store("solocam.key", params.get("key"));
 let TWITCH = store("solocam.twitch") || "drumstickgd";
 
 let facing = store("solocam.facing") || "environment";
-let micOn = true, torchOn = false, chatOn = store("solocam.chat") !== "0", pcStatusOn = store("solocam.pcstatus") === "1";
+let micOn = true, torchOn = false, chatOn = store("solocam.chat") !== "0", pcStatusOn = store("solocam.pcstatus") === "1", steadyOn = store("solocam.steady") === "1";
 let quality = store("solocam.quality") || "normal";
 $("quality").value = quality;
 
@@ -199,10 +200,22 @@ $("quality").onchange = async () => {
   abrBitrate = QUALITY[quality].bitrate;
   try { await openCamera(); } catch (e) { showErr("Camera: " + e.message); }
 };
+$("steady").classList.toggle("on", steadyOn);
+$("steady").onclick = () => {
+  steadyOn = !steadyOn; store("solocam.steady", steadyOn ? "1" : "0");
+  $("steady").classList.toggle("on", steadyOn);
+  sendJSON({ t: "steady", on: steadyOn });
+};
 $("pcstatus").classList.toggle("on", pcStatusOn);
 $("pcstatus").onclick = () => {
   pcStatusOn = !pcStatusOn; store("solocam.pcstatus", pcStatusOn ? "1" : "0");
-  $("pcstatus").classList.toggle("on", pcStatusOn);
+  $("steady").classList.toggle("on", steadyOn);
+$("steady").onclick = () => {
+  steadyOn = !steadyOn; store("solocam.steady", steadyOn ? "1" : "0");
+  $("steady").classList.toggle("on", steadyOn);
+  sendJSON({ t: "steady", on: steadyOn });
+};
+$("pcstatus").classList.toggle("on", pcStatusOn);
   sendJSON({ t: "showstatus", on: pcStatusOn });
 };
 
@@ -217,6 +230,7 @@ function connect() {
     if (lastVConf) ws.send(lastVConf);
     if (lastAConf) ws.send(lastAConf);
     sendJSON({ t: "showstatus", on: pcStatusOn });
+    sendJSON({ t: "steady", on: steadyOn });
     setBadge();
   };
   ws.onmessage = (ev) => {
