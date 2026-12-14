@@ -42,6 +42,15 @@
   button.hidden { display: none; }
   #go { grid-column: 1 / -1; height: 56px; background: #fff; color: #000; border-color: #fff; font-size: 17px; }
   #go.stop { background: #d11; color: #fff; border-color: #d11; }
+  /* full-screen preview: camera fills the screen, controls hidden */
+  body.full #bar, body.full #scenes { display: none; }
+  body.full #preview.fill { object-fit: cover; }
+  #done { position: absolute; right: 10px; bottom: calc(10px + env(safe-area-inset-bottom)); height: 44px; padding: 0 16px; display: none; background: rgba(0,0,0,.65); border-color: rgba(255,255,255,.5); z-index: 3; }
+  body.full #done { display: block; }
+  body.full #meter { bottom: calc(64px + env(safe-area-inset-bottom)); }
+  body.full #chat { bottom: calc(64px + env(safe-area-inset-bottom)); right: 110px; }
+  #fithint { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); padding: 6px 10px; background: rgba(0,0,0,.65); font-size: 13px; font-weight: 600; opacity: 0; transition: opacity .3s; pointer-events: none; }
+  #fithint.show { opacity: 1; }
   #setup { position: absolute; inset: 0; display: none; flex-direction: column; justify-content: center; gap: 8px; padding: 24px; background: #000; z-index: 5; }
   #setup label { font-weight: 600; margin-top: 8px; }
   #setup input { padding: 0 12px; font-weight: 400; }
@@ -58,6 +67,8 @@
   <div id="chat"></div>
   <div id="zoomwrap"><input id="zoom" type="range" min="1" max="1" step="0.1" value="1"></div>
   <div id="meter"><i></i></div>
+  <button id="done">Done</button>
+  <div id="fithint"></div>
   <div id="setup">
     <label for="keyin">Stream key</label>
     <input id="keyin" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -80,6 +91,7 @@
   <button id="pcstatus">PC status</button>
   <button id="steady">Steady</button>
   <button id="setupbtn">Setup</button>
+  <button id="full">Preview</button>
   <button id="go">Go live</button>
 </div>
 
@@ -218,6 +230,34 @@ $("steady").onclick = () => {
 $("pcstatus").classList.toggle("on", pcStatusOn);
   sendJSON({ t: "showstatus", on: pcStatusOn });
 };
+
+// ---------- full-screen preview ----------
+let fill = store("solocam.fill") !== "0";
+$("preview").classList.toggle("fill", fill);
+function setFull(on) {
+  document.body.classList.toggle("full", on);
+  const el = document.documentElement;
+  try {
+    if (on && el.requestFullscreen && !document.fullscreenElement) el.requestFullscreen({ navigationUI: "hide" }).catch(() => {});
+    if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  } catch {}
+}
+$("full").onclick = () => setFull(true);
+$("done").onclick = () => setFull(false);
+document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) document.body.classList.remove("full"); });
+// Double-tap the picture in full screen to switch between filling the screen and showing the whole frame.
+let lastTap = 0, hintTimer = null;
+$("preview").addEventListener("click", () => {
+  if (!document.body.classList.contains("full")) return;
+  const now = Date.now();
+  if (now - lastTap < 350) {
+    fill = !fill; store("solocam.fill", fill ? "1" : "0");
+    $("preview").classList.toggle("fill", fill);
+    const h = $("fithint"); h.textContent = fill ? "Fill screen" : "Whole picture"; h.classList.add("show");
+    clearTimeout(hintTimer); hintTimer = setTimeout(() => h.classList.remove("show"), 900);
+  }
+  lastTap = now;
+});
 
 // ---------- connection ----------
 function connect() {
