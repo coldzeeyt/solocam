@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>solocam status</title>
+<style>
+  body { margin: 0; padding: 24px; background: #fff; color: #000; font: 14px/1.4 "Segoe UI", -apple-system, Roboto, Helvetica, Arial, sans-serif; }
+  h1 { margin: 0 0 14px; font-size: 18px; }
+  #state { display: inline-block; margin-bottom: 14px; padding: 6px 12px; border: 1px solid #000; font-size: 20px; font-weight: 700; }
+  #state::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 10px; border: 1px solid #000; background: #aaa; }
+  #state.fine::before { background: #2a2; } #state.weak::before { background: #fc2; } #state.buffering::before { background: #f80; }
+  table { border-collapse: collapse; min-width: 340px; }
+  td { padding: 6px 12px; border: 1px solid #bbb; }
+  td:first-child { background: #f2f2f2; font-weight: 600; width: 140px; }
+  td:last-child { font-variant-numeric: tabular-nums; }
+  #age { margin-top: 10px; color: #666; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>solocam</h1>
+<div id="state">Offline</div>
+<table>
+  <tr><td>Phone battery</td><td id="battery">–</td></tr>
+  <tr><td>Network</td><td id="net">–</td></tr>
+  <tr><td>Upload</td><td id="kbps">–</td></tr>
+  <tr><td>Quality</td><td id="res">–</td></tr>
+  <tr><td>Phone FPS</td><td id="fps">–</td></tr>
+  <tr><td>PC FPS</td><td id="pcfps">–</td></tr>
+  <tr><td>Ping</td><td id="rtt">–</td></tr>
+  <tr><td>Mic</td><td id="mic">–</td></tr>
+  <tr><td>Meld control</td><td id="meld">–</td></tr>
+</table>
+<div id="age"></div>
+<script>
+const KEY = new URLSearchParams(location.search).get("key") || "";
+const $ = (id) => document.getElementById(id);
+let live = false, tele = null, vstats = null;
+function set(id, v) { $(id).textContent = v == null || v === "" ? "–" : v; }
+function render() {
+  const fresh = tele && Date.now() - tele.at < 6000;
+  let cls = "offline", text = "Offline";
+  if (live && fresh) {
+    text = vstats && vstats.buffering && Date.now() - vstats.at < 5000 ? "Buffering" : tele.state || "Fine";
+    cls = { "Fine": "fine", "Weak signal": "weak", "Buffering": "buffering" }[text] || "offline";
+  } else if (live) text = "Connecting";
+  $("state").className = cls; $("state").textContent = text;
+  if (tele) {
+    set("battery", tele.battery == null ? "not available on this phone" : tele.battery + "%" + (tele.charging ? " (charging)" : ""));
+    set("net", [tele.net, tele.downlink ? tele.downlink + " Mbps down" : ""].filter(Boolean).join(", ") || "not available on this phone");
+    set("kbps", `${tele.kbps} kbps (target ${tele.target})`);
+    set("res", tele.res);
+    set("fps", tele.fps);
+    set("rtt", tele.rtt ? tele.rtt + " ms" : "");
+    set("mic", tele.mic ? "On" : "Muted");
+    $("age").textContent = "Updated " + Math.round((Date.now() - tele.at) / 1000) + "s ago";
+  }
+  if (vstats) { set("pcfps", Date.now() - vstats.at < 6000 ? vstats.fps : ""); set("meld", vstats.meld ? "Connected" : "Not connected"); }
+}
+function connect() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/ws?role=status&key=${encodeURIComponent(KEY)}`);
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.t === "live") live = m.live;
+    if (m.t === "tele") tele = { ...m, at: Date.now() };
+    if (m.t === "vstats") vstats = { ...m, at: Date.now() };
+    render();
+  };
+  ws.onclose = () => setTimeout(connect, 2000);
+}
+if (!KEY) $("state").textContent = "Add ?key=YOUR_KEY to the URL";
+else { connect(); setInterval(render, 1000); }
+</script>
+</body>
+</html>

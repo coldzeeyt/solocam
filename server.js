@@ -28,6 +28,7 @@ const server = http.createServer((req, res) => {
   if (p === "/health") { res.writeHead(200); return res.end("ok"); }
   if (p === "/" || p === "/go") p = "/go.html";
   else if (p === "/watch") p = "/watch.html";
+  else if (p === "/status") p = "/status.html";
   const file = path.join(PUB, path.normalize(p).replace(/^(\.\.[/\\])+/, ""));
   if (!file.startsWith(PUB)) { res.writeHead(404); return res.end(); }
   fs.readFile(file, (err, data) => {
@@ -46,9 +47,21 @@ const server = http.createServer((req, res) => {
 const T_VCONF = 1, T_VCHUNK = 2, T_ACONF = 3, T_ACHUNK = 4;
 
 let sender = null;
-const viewers = new Set();
+const viewers = new Set();   // watch pages (get video + audio + JSON)
+const statusers = new Set(); // status pages (JSON only)
 let lastVideoConfig = null;
 let lastAudioConfig = null;
+let lastTele = null;         // phone battery / network / bitrate
+let lastScenes = null;       // Meld scene list, reported by a watch page running inside Meld
+let lastViewerStats = null;  // fps the PC is actually getting
+let endedOnPurpose = false;
+let showStatus = false;       // phone's "PC status" toggle: show the status label on the watch page
+
+function toAllJSON(obj, withViewers = true) {
+  const s = JSON.stringify(obj);
+  for (const c of statusers) if (c.readyState === 1) c.send(s);
+  if (withViewers) for (const v of viewers) if (v.readyState === 1) v.send(s);
+}
 
 const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 4 * 1024 * 1024 });
 
@@ -58,7 +71,8 @@ server.on("upgrade", (req, socket, head) => {
     socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
     return socket.destroy();
   }
-  const role = url.searchParams.get("role") === "send" ? "send" : "watch";
+  const r = url.searchParams.get("role");
+  const role = r === "send" ? "send" : r === "status" ? "status" : "watch";
   wss.handleUpgrade(req, socket, head, (ws) => onConnect(ws, role));
 });
 
@@ -84,17 +98,34 @@ function onConnect(ws, role) {
   ws.isAlive = true;
   ws.on("pong", () => (ws.isAlive = true));
 
+  if (role === "status") {
+    statusers.add(ws);
+    sendJSON(ws, { t: "live", live: !!sender, reason: endedOnPurpose ? "ended" : "lost" });
+    if (lastTele) sendJSON(ws, lastTele);
+    if (lastViewerStats) sendJSON(ws, lastViewerStats);
+    if (lastScenes) sendJSON(ws, lastScenes);
+    ws.on("close", () => statusers.delete(ws));
+    return;
+  }
+
   if (role === "send") {
     if (sender) { sendJSON(sender, { t: "replaced" }); sender.close(); }
     sender = ws;
+    endedOnPurpose = false;
     lastVideoConfig = lastAudioConfig = null;
-    for (const v of viewers) { v.needKey = true; sendJSON(v, { t: "live", live: true }); }
+    for (const v of viewers) v.needKey = true;
+    toAllJSON({ t: "live", live: true });
     tellSender();
+    if (lastScenes) sendJSON(ws, lastScenes);
 
     ws.on("message", (data, isBinary) => {
       if (!isBinary) {
         let m; try { m = JSON.parse(data); } catch { return; }
         if (m.t === "ping") sendJSON(ws, { t: "pong", ts: m.ts });
+        if (m.t === "tele") { m.at = Date.now(); lastTele = m; toAllJSON(m); }
+        if (m.t === "end") { endedOnPurpose = true; }
+        if (m.t === "showstatus") { showStatus = !!m.on; toAllJSON({ t: "showstatus", on: showStatus }); }
+        if (m.t === "scene" && typeof m.id === "string") toAllJSON({ t: "scene", id: m.id.slice(0, 64) });
         return;
       }
       const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
@@ -107,7 +138,7 @@ function onConnect(ws, role) {
     ws.on("close", () => {
       if (sender !== ws) return;
       sender = null;
-      for (const v of viewers) sendJSON(v, { t: "live", live: false });
+      toAllJSON({ t: "live", live: false, reason: endedOnPurpose ? "ended" : "lost" });
     });
     return;
   }
@@ -116,7 +147,9 @@ function onConnect(ws, role) {
   ws.needKey = true;
   ws.caps = null;
   viewers.add(ws);
-  sendJSON(ws, { t: "live", live: !!sender });
+  sendJSON(ws, { t: "live", live: !!sender, reason: endedOnPurpose ? "ended" : "lost" });
+  sendJSON(ws, { t: "showstatus", on: showStatus });
+  if (lastTele) sendJSON(ws, lastTele);
   if (lastVideoConfig) ws.send(lastVideoConfig);
   if (lastAudioConfig) ws.send(lastAudioConfig);
   sendJSON(sender, { t: "keyframe" });
@@ -127,6 +160,16 @@ function onConnect(ws, role) {
     let m; try { m = JSON.parse(data); } catch { return; }
     if (m.t === "caps" && Array.isArray(m.caps)) { ws.caps = m.caps.map(String).slice(0, 10); tellSender(); }
     if (m.t === "keyframe") sendJSON(sender, { t: "keyframe" });
+    if (m.t === "scenes" && Array.isArray(m.list)) {
+      lastScenes = { t: "scenes", list: m.list.slice(0, 40).map((s) => ({ id: String(s.id).slice(0, 64), name: String(s.name).slice(0, 60), current: !!s.current })) };
+      sendJSON(sender, lastScenes);
+      for (const c of statusers) sendJSON(c, lastScenes);
+    }
+    if (m.t === "vstats") {
+      lastViewerStats = { t: "vstats", fps: Number(m.fps) || 0, buffering: !!m.buffering, meld: !!m.meld, at: Date.now() };
+      sendJSON(sender, lastViewerStats);
+      for (const c of statusers) sendJSON(c, lastViewerStats);
+    }
   });
   ws.on("close", () => { viewers.delete(ws); tellSender(); });
 }

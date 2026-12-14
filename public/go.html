@@ -13,41 +13,72 @@
   #stage { position: relative; flex: 1; min-height: 0; background: #111; overflow: hidden; }
   #preview { width: 100%; height: 100%; object-fit: contain; background: #000; }
   #preview.mirror { transform: scaleX(-1); }
-  #badge { position: absolute; top: max(12px, env(safe-area-inset-top)); left: 12px; padding: 4px 8px; background: rgba(0,0,0,.6); font-weight: 600; font-size: 13px; letter-spacing: .04em; }
+  .tag { position: absolute; top: max(10px, env(safe-area-inset-top)); padding: 4px 8px; background: rgba(0,0,0,.65); font-size: 13px; font-weight: 600; }
+  #badge { left: 10px; letter-spacing: .04em; }
   #badge.live { background: #d11; }
-  #info { position: absolute; top: max(12px, env(safe-area-inset-top)); right: 12px; padding: 4px 8px; background: rgba(0,0,0,.6); font-size: 13px; font-variant-numeric: tabular-nums; }
-  #bar { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: #000; }
-  button, select { height: 48px; border: 1px solid #444; border-radius: 0; background: #1a1a1a; color: #fff; font: inherit; font-weight: 600; appearance: none; -webkit-appearance: none; }
-  select { padding: 0 10px; text-align: center; }
+  #health { left: 10px; top: calc(max(10px, env(safe-area-inset-top)) + 30px); font-weight: 600; }
+  #health::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; background: #888; vertical-align: 1px; }
+  #health.fine::before { background: #2c2; }
+  #health.weak::before { background: #fc2; }
+  #health.buffering::before { background: #f80; }
+  #health.reconnecting::before, #health.offline::before { background: #888; }
+  #info { right: 10px; font-weight: 400; font-variant-numeric: tabular-nums; text-align: right; }
+  #meter { position: absolute; right: 10px; bottom: 10px; width: 6px; height: 90px; background: rgba(255,255,255,.15); }
+  #meter i { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: #2c2; }
+  #zoomwrap { position: absolute; right: 22px; top: 50%; transform: translateY(-50%); display: none; }
+  #zoom { writing-mode: vertical-lr; direction: rtl; width: 28px; height: 180px; accent-color: #fff; }
+  #chat { position: absolute; left: 10px; right: 60px; bottom: 10px; display: flex; flex-direction: column; gap: 4px; pointer-events: none; }
+  #chat div { align-self: flex-start; max-width: 100%; padding: 4px 8px; background: rgba(0,0,0,.65); font-size: 14px; overflow-wrap: anywhere; }
+  #chat b { font-weight: 700; }
+  #err { position: absolute; left: 10px; right: 10px; top: calc(max(10px, env(safe-area-inset-top)) + 64px); padding: 8px 10px; background: rgba(160,0,0,.9); font-size: 13px; display: none; }
+  #scenes { display: none; gap: 6px; padding: 8px 12px 0; overflow-x: auto; background: #000; }
+  #scenes button { flex: 0 0 auto; height: 40px; padding: 0 14px; font-weight: 600; }
+  #scenes button.cur { background: #fff; color: #000; border-color: #fff; }
+  #bar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 8px 12px calc(10px + env(safe-area-inset-bottom)); background: #000; }
+  button, select, input { height: 46px; border: 1px solid #444; border-radius: 0; background: #1a1a1a; color: #fff; font: inherit; font-weight: 600; appearance: none; -webkit-appearance: none; }
+  select { padding: 0 6px; text-align: center; }
   button:active { background: #2a2a2a; }
+  button.on { background: #fff; color: #000; border-color: #fff; }
+  button.hidden { display: none; }
   #go { grid-column: 1 / -1; height: 56px; background: #fff; color: #000; border-color: #fff; font-size: 17px; }
   #go.stop { background: #d11; color: #fff; border-color: #d11; }
-  button.off { color: #888; text-decoration: line-through; }
-  #keybox { position: absolute; inset: 0; display: none; flex-direction: column; justify-content: center; gap: 10px; padding: 24px; background: #000; }
-  #keybox input { height: 48px; border: 1px solid #444; border-radius: 0; background: #111; color: #fff; padding: 0 12px; font: inherit; }
-  #err { position: absolute; left: 12px; right: 12px; bottom: 12px; padding: 8px 10px; background: rgba(160,0,0,.9); font-size: 13px; display: none; }
+  #setup { position: absolute; inset: 0; display: none; flex-direction: column; justify-content: center; gap: 8px; padding: 24px; background: #000; z-index: 5; }
+  #setup label { font-weight: 600; margin-top: 8px; }
+  #setup input { padding: 0 12px; font-weight: 400; }
+  #setup .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
 </style>
 </head>
 <body>
 <div id="stage">
   <video id="preview" playsinline muted autoplay></video>
-  <div id="badge">OFFLINE</div>
-  <div id="info"></div>
+  <div id="badge" class="tag">OFFLINE</div>
+  <div id="health" class="tag offline">Offline</div>
+  <div id="info" class="tag"></div>
   <div id="err"></div>
-  <div id="keybox">
-    <div style="font-weight:600;font-size:17px">Stream key</div>
+  <div id="chat"></div>
+  <div id="zoomwrap"><input id="zoom" type="range" min="1" max="1" step="0.1" value="1"></div>
+  <div id="meter"><i></i></div>
+  <div id="setup">
+    <label for="keyin">Stream key</label>
     <input id="keyin" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
-    <button id="keysave">Save</button>
+    <label for="twin">Twitch channel for chat</label>
+    <input id="twin" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="drumstickgd">
+    <div class="row"><button id="setupcancel">Cancel</button><button id="setupsave" class="on">Save</button></div>
   </div>
 </div>
+<div id="scenes"></div>
 <div id="bar">
   <button id="flip">Flip</button>
-  <button id="mic">Mic</button>
+  <button id="mic" class="on">Mic</button>
+  <button id="light" class="hidden">Light</button>
+  <button id="chatbtn">Chat</button>
   <select id="quality">
     <option value="low">Low</option>
     <option value="normal" selected>Normal</option>
     <option value="high">High</option>
   </select>
+  <button id="pcstatus">PC status</button>
+  <button id="setupbtn">Setup</button>
   <button id="go">Go live</button>
 </div>
 
@@ -58,45 +89,63 @@ const QUALITY = {
   normal: { long: 1280, short: 720,  fps: 30, bitrate: 2_000_000 },
   high:   { long: 1920, short: 1080, fps: 30, bitrate: 4_000_000 },
 };
+const MIN_BITRATE = 250_000;
 const CODECS = ["avc1.42E01F", "vp8", "vp09.00.10.08"];
 const T_VCONF = 1, T_VCHUNK = 2, T_ACONF = 3, T_ACHUNK = 4;
 
-function store(k, v) { try { v === undefined ? null : localStorage.setItem(k, v); return localStorage.getItem(k); } catch { return null; } }
+function store(k, v) { try { if (v !== undefined) localStorage.setItem(k, v); return localStorage.getItem(k); } catch { return null; } }
 const params = new URLSearchParams(location.search);
 let KEY = params.get("key") || store("solocam.key");
 if (params.get("key")) store("solocam.key", params.get("key"));
+let TWITCH = store("solocam.twitch") || "drumstickgd";
 
 let facing = store("solocam.facing") || "environment";
-let micOn = true;
+let micOn = true, torchOn = false, chatOn = store("solocam.chat") !== "0", pcStatusOn = store("solocam.pcstatus") === "1";
 let quality = store("solocam.quality") || "normal";
 $("quality").value = quality;
 
 let stream = null, ws = null, live = false;
-let venc = null, vcodec = null, vsize = null, frameNo = 0, forceKey = true, dropping = false;
+let venc = null, vcodec = null, vsize = null, frameNo = 0, forceKey = true, dropping = false, droppedRecently = false;
 let lastVConf = null, lastAConf = null;
-let aenc = null, actx = null, anode = null, apcm = false, aBuf = [], aBufLen = 0, aTs = 0;
-let viewerCaps = null, viewerCount = 0;
-let canvas = null, c2d = null, frameTimer = null;
-let wakeLock = null, reconnectDelay = 500, sentBytes = 0, rateShown = 0;
+let aenc = null, actx = null, anode = null, apcm = false, aBuf = [], aBufLen = 0, micLevel = 0;
+let viewerCaps = null, viewerCount = 0, pcStats = null;
+let abrBitrate = QUALITY[quality].bitrate, goodSecs = 0;
+let canvas = null, c2d = null, frameTimer = null, encodedThisSec = 0, encFps = 0;
+let wakeLock = null, reconnectDelay = 500, sentBytes = 0, rtt = 0;
 
 function showErr(msg) { const e = $("err"); e.textContent = msg; e.style.display = msg ? "block" : "none"; }
 function setBadge() {
-  const b = $("badge");
-  const connected = ws && ws.readyState === 1;
-  b.className = live && connected ? "live" : "";
+  const b = $("badge"), connected = ws && ws.readyState === 1;
+  b.className = "tag" + (live && connected ? " live" : "");
   b.textContent = !live ? "OFFLINE" : connected ? "LIVE" : "CONNECTING";
 }
 
-// ---------- key ----------
-if (!KEY) { $("keybox").style.display = "flex"; }
-$("keysave").onclick = () => {
-  KEY = $("keyin").value.trim();
-  if (!KEY) return;
-  store("solocam.key", KEY);
-  $("keybox").style.display = "none";
+// ---------- health: Fine / Weak signal / Buffering / Reconnecting / Offline ----------
+function health() {
+  if (!live) return ["offline", "Offline"];
+  if (!ws || ws.readyState !== 1) return ["reconnecting", "Reconnecting"];
+  if (pcStats && Date.now() - pcStats.got < 5000 && pcStats.buffering) return ["buffering", "Buffering"];
+  const max = QUALITY[quality].bitrate;
+  if (ws.bufferedAmount > 250_000 || abrBitrate < max * 0.6 || rtt > 800) return ["weak", "Weak signal"];
+  return ["fine", "Fine"];
+}
+function showHealth() { const [cls, text] = health(); const h = $("health"); h.className = "tag " + cls; h.textContent = text; return text; }
+
+// ---------- setup ----------
+function openSetup() { $("keyin").value = KEY || ""; $("twin").value = TWITCH; $("setup").style.display = "flex"; }
+$("setupbtn").onclick = openSetup;
+$("setupcancel").onclick = () => { if (KEY) $("setup").style.display = "none"; };
+$("setupsave").onclick = () => {
+  const k = $("keyin").value.trim(); if (!k) return;
+  KEY = k; store("solocam.key", KEY);
+  TWITCH = $("twin").value.trim().replace(/^#/, "").toLowerCase() || "drumstickgd"; store("solocam.twitch", TWITCH);
+  $("setup").style.display = "none";
+  if (chatOn) startChat();
 };
+if (!KEY) openSetup();
 
 // ---------- camera ----------
+function vtrack() { return stream && stream.getVideoTracks()[0]; }
 async function openCamera() {
   if (stream) stream.getTracks().forEach((t) => t.stop());
   const q = QUALITY[quality];
@@ -109,9 +158,31 @@ async function openCamera() {
   v.srcObject = stream;
   v.classList.toggle("mirror", facing === "user");
   await v.play().catch(() => {});
-  if (live) { await startAudio(); vsize = null; }
+  torchOn = false;
+  setupCameraControls();
+  await startAudio().catch((e) => showErr("Mic: " + e.message));
+  vsize = null;
 }
 
+function setupCameraControls() {
+  const t = vtrack();
+  const caps = t && t.getCapabilities ? t.getCapabilities() : {};
+  $("light").classList.toggle("hidden", !caps.torch);
+  $("light").classList.remove("on");
+  const zw = $("zoomwrap"), z = $("zoom");
+  if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+    z.min = caps.zoom.min; z.max = Math.min(caps.zoom.max, 10); z.step = caps.zoom.step || 0.1;
+    z.value = (t.getSettings && t.getSettings().zoom) || caps.zoom.min;
+    zw.style.display = "block";
+  } else zw.style.display = "none";
+}
+$("zoom").oninput = () => { const t = vtrack(); if (t) t.applyConstraints({ advanced: [{ zoom: Number($("zoom").value) }] }).catch(() => {}); };
+$("light").onclick = async () => {
+  const t = vtrack(); if (!t) return;
+  torchOn = !torchOn;
+  try { await t.applyConstraints({ advanced: [{ torch: torchOn }] }); } catch { torchOn = false; }
+  $("light").classList.toggle("on", torchOn);
+};
 $("flip").onclick = async () => {
   facing = facing === "user" ? "environment" : "user";
   store("solocam.facing", facing);
@@ -119,14 +190,20 @@ $("flip").onclick = async () => {
 };
 $("mic").onclick = () => {
   micOn = !micOn;
-  $("mic").classList.toggle("off", !micOn);
+  $("mic").classList.toggle("on", micOn);
   if (stream) stream.getAudioTracks().forEach((t) => (t.enabled = micOn));
 };
 $("quality").onchange = async () => {
   quality = $("quality").value;
   store("solocam.quality", quality);
+  abrBitrate = QUALITY[quality].bitrate;
   try { await openCamera(); } catch (e) { showErr("Camera: " + e.message); }
-  vsize = null; // forces encoder reconfigure
+};
+$("pcstatus").classList.toggle("on", pcStatusOn);
+$("pcstatus").onclick = () => {
+  pcStatusOn = !pcStatusOn; store("solocam.pcstatus", pcStatusOn ? "1" : "0");
+  $("pcstatus").classList.toggle("on", pcStatusOn);
+  sendJSON({ t: "showstatus", on: pcStatusOn });
 };
 
 // ---------- connection ----------
@@ -135,25 +212,28 @@ function connect() {
   ws = new WebSocket(`${proto}://${location.host}/ws?role=send&key=${encodeURIComponent(KEY)}`);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
-    reconnectDelay = 500;
-    showErr("");
+    reconnectDelay = 500; showErr("");
     forceKey = true; dropping = false;
     if (lastVConf) ws.send(lastVConf);
     if (lastAConf) ws.send(lastAConf);
+    sendJSON({ t: "showstatus", on: pcStatusOn });
     setBadge();
   };
   ws.onmessage = (ev) => {
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     if (m.t === "keyframe") forceKey = true;
+    if (m.t === "pong") rtt = Math.round(performance.now() - m.ts);
     if (m.t === "viewers") {
       viewerCount = m.n; viewerCaps = m.caps;
-      chooseCodec().then((c) => { if (c !== vcodec) vsize = null; });
+      chooseCodec().then((c) => { if (c && c !== vcodec) vsize = null; });
     }
-    if (m.t === "replaced") { showErr("Another phone took over the stream."); stop(); }
+    if (m.t === "vstats") pcStats = { ...m, got: Date.now() };
+    if (m.t === "scenes") renderScenes(m.list);
+    if (m.t === "replaced") { showErr("Another phone took over the stream."); stop(false); }
   };
   ws.onclose = (ev) => {
+    if (ev.code === 1006 && !navigator.onLine) showErr("No internet. Retrying…");
     setBadge();
-    if (ev.code === 1006 && reconnectDelay > 4000) showErr("Can't reach the server. Retrying…");
     if (live) { setTimeout(() => live && connect(), reconnectDelay); reconnectDelay = Math.min(reconnectDelay * 2, 8000); }
   };
 }
@@ -162,42 +242,61 @@ function header(type, key, tsUs, payload) {
   const out = new Uint8Array(10 + payload.byteLength);
   out[0] = type; out[1] = key ? 1 : 0;
   new DataView(out.buffer).setFloat64(2, tsUs, true);
-  out.set(new Uint8Array(payload.buffer ? payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength) : payload), 10);
+  out.set(new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength), 10);
   return out;
 }
 function jsonMsg(type, obj) { return header(type, false, 0, new TextEncoder().encode(JSON.stringify(obj))); }
 function send(buf) { if (ws && ws.readyState === 1) { ws.send(buf); sentBytes += buf.byteLength; } }
+function sendJSON(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
 function b64(buf) { let s = ""; const a = new Uint8Array(buf); for (let i = 0; i < a.length; i++) s += String.fromCharCode(a[i]); return btoa(s); }
 
+// ---------- scenes (Meld) ----------
+function renderScenes(list) {
+  const box = $("scenes");
+  box.innerHTML = "";
+  if (!list || !list.length) { box.style.display = "none"; return; }
+  for (const s of list) {
+    const b = document.createElement("button");
+    b.textContent = s.name;
+    if (s.current) b.className = "cur";
+    b.onclick = () => sendJSON({ t: "scene", id: s.id });
+    box.appendChild(b);
+  }
+  box.style.display = "flex";
+}
+
 // ---------- video ----------
+// Auto quality lowers the resolution along with the bitrate so the picture stays clean on bad signal.
+function abrShort() {
+  if (abrBitrate >= 1_500_000) return 1080;
+  if (abrBitrate >= 800_000) return 720;
+  if (abrBitrate >= 450_000) return 540;
+  return 360;
+}
 function targetSize() {
   const v = $("preview"), q = QUALITY[quality];
   const w = v.videoWidth, h = v.videoHeight;
   if (!w || !h) return null;
-  const long = Math.max(w, h), short = Math.min(w, h);
-  const s = Math.min(1, q.long / long, q.short / short);
+  const short = Math.min(q.short, abrShort()), long = Math.round(short * q.long / q.short);
+  const s = Math.min(1, long / Math.max(w, h), short / Math.min(w, h));
   return { w: Math.round(w * s / 2) * 2, h: Math.round(h * s / 2) * 2 };
 }
-
 async function chooseCodec() {
   const size = targetSize() || { w: 1280, h: 720 };
   for (const codec of CODECS) {
     if (viewerCaps && !viewerCaps.includes(codec)) continue;
-    const cfg = encCfg(codec, size);
-    try { if ((await VideoEncoder.isConfigSupported(cfg)).supported) return codec; } catch {}
+    try { if ((await VideoEncoder.isConfigSupported(encCfg(codec, size))).supported) return codec; } catch {}
   }
   return null;
 }
 function encCfg(codec, size) {
-  const q = QUALITY[quality];
-  const cfg = { codec, width: size.w, height: size.h, bitrate: q.bitrate, framerate: q.fps, latencyMode: "realtime", bitrateMode: "variable" };
+  const cfg = { codec, width: size.w, height: size.h, bitrate: abrBitrate, framerate: QUALITY[quality].fps, latencyMode: "realtime", bitrateMode: "variable" };
   if (codec.startsWith("avc1")) cfg.avc = { format: "annexb" };
   return cfg;
 }
-
 async function configureVideo(size) {
   const codec = await chooseCodec();
-  if (!codec) { showErr("This phone can't encode a format the watch page can play."); return false; }
+  if (!codec) { showErr("This phone can't encode a format the PC can play."); return false; }
   if (venc && venc.state !== "closed") venc.close();
   venc = new VideoEncoder({
     output: (chunk, meta) => {
@@ -208,21 +307,21 @@ async function configureVideo(size) {
       }
       const key = chunk.type === "key";
       if (dropping && !key) return;
-      if (ws && ws.bufferedAmount > 1_000_000 && !key) { dropping = true; forceKey = true; return; }
+      if (ws && ws.bufferedAmount > 600_000 && !key) { dropping = true; droppedRecently = true; forceKey = true; return; }
       dropping = false;
       const data = new Uint8Array(chunk.byteLength);
       chunk.copyTo(data);
       send(header(T_VCHUNK, key, chunk.timestamp, data));
+      encodedThisSec++;
     },
     error: (e) => { showErr("Encoder: " + e.message); vsize = null; },
   });
   venc.configure(encCfg(codec, size));
-  vcodec = codec; vsize = size; forceKey = true;
+  vcodec = codec; vsize = { ...size, bitrate: abrBitrate }; forceKey = true;
   canvas = new OffscreenCanvas(size.w, size.h);
   c2d = canvas.getContext("2d", { alpha: false });
   return true;
 }
-
 let busy = false;
 async function pumpFrame() {
   if (!live || busy) return;
@@ -230,29 +329,35 @@ async function pumpFrame() {
   try {
     const size = targetSize();
     if (!size) return;
-    if (!vsize || size.w !== vsize.w || size.h !== vsize.h || !venc || venc.state !== "configured") {
+    if (!vsize || size.w !== vsize.w || size.h !== vsize.h || vsize.bitrate !== abrBitrate || !venc || venc.state !== "configured") {
       if (!(await configureVideo(size))) return;
     }
-    if (venc.encodeQueueSize > 2) { forceKey = true; return; } // phone is struggling: skip a frame
+    if (venc.encodeQueueSize > 2) { forceKey = true; return; }
     c2d.drawImage($("preview"), 0, 0, size.w, size.h);
     const frame = new VideoFrame(canvas, { timestamp: Math.round(performance.now() * 1000) });
-    const q = QUALITY[quality];
-    const key = forceKey || frameNo % (q.fps * 2) === 0;
+    const key = forceKey || frameNo % (QUALITY[quality].fps * 2) === 0;
     venc.encode(frame, { keyFrame: key });
     frame.close();
     if (key) forceKey = false;
     frameNo++;
-  } catch (e) {
-    showErr("Video: " + e.message); vsize = null;
-  } finally { busy = false; }
+  } catch (e) { showErr("Video: " + e.message); vsize = null; }
+  finally { busy = false; }
 }
 
-function startFrameLoop() {
-  stopFrameLoop();
-  const fps = QUALITY[quality].fps;
-  frameTimer = setInterval(pumpFrame, 1000 / fps);
+// Runs once a second: lower quality fast when the upload backs up, raise it slowly once it's clear.
+function autoQuality() {
+  if (!live || !ws || ws.readyState !== 1) return;
+  const max = QUALITY[quality].bitrate;
+  const backedUp = ws.bufferedAmount > 250_000 || droppedRecently || rtt > 1200;
+  droppedRecently = false;
+  if (backedUp) {
+    const next = Math.max(MIN_BITRATE, Math.round(abrBitrate * 0.7));
+    if (next < abrBitrate) abrBitrate = next;
+    goodSecs = 0;
+  } else if (ws.bufferedAmount < 30_000 && rtt < 500) {
+    if (++goodSecs >= 6 && abrBitrate < max) { abrBitrate = Math.min(max, Math.round(abrBitrate * 1.2)); goodSecs = 0; }
+  } else goodSecs = 0;
 }
-function stopFrameLoop() { if (frameTimer) clearInterval(frameTimer); frameTimer = null; }
 
 // ---------- audio ----------
 const WORKLET = `
@@ -280,10 +385,7 @@ async function startAudio() {
     try {
       if ((await AudioEncoder.isConfigSupported(cfg)).supported) {
         aenc = new AudioEncoder({
-          output: (chunk, meta) => {
-            const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data);
-            send(header(T_ACHUNK, true, chunk.timestamp, data));
-          },
+          output: (chunk) => { const d = new Uint8Array(chunk.byteLength); chunk.copyTo(d); send(header(T_ACHUNK, true, chunk.timestamp, d)); },
           error: () => { aenc = null; apcm = true; },
         });
         aenc.configure(cfg);
@@ -295,11 +397,14 @@ async function startAudio() {
   if (apcm) lastAConf = jsonMsg(T_ACONF, { codec: "pcm", sampleRate: rate / 2, channels: 1 });
   send(lastAConf);
 
-  const block = apcm ? 1920 : 960; // 40 ms of PCM, 20 ms per Opus frame
+  const block = apcm ? 1920 : 960;
   aBuf = []; aBufLen = 0;
   anode.port.onmessage = (ev) => {
+    const d = ev.data;
+    let sum = 0; for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
+    micLevel = Math.max(micLevel * 0.85, Math.sqrt(sum / d.length));
     if (!live) return;
-    aBuf.push(ev.data); aBufLen += ev.data.length;
+    aBuf.push(d); aBufLen += d.length;
     while (aBufLen >= block) {
       const out = new Float32Array(block); let off = 0;
       while (off < block) {
@@ -314,10 +419,7 @@ async function startAudio() {
         aenc.encode(ad); ad.close();
       } else {
         const half = new Int16Array(block / 2);
-        for (let i = 0; i < half.length; i++) {
-          const s = (out[2 * i] + out[2 * i + 1]) / 2;
-          half[i] = Math.max(-1, Math.min(1, s)) * 32767;
-        }
+        for (let i = 0; i < half.length; i++) { const s = (out[2 * i] + out[2 * i + 1]) / 2; half[i] = Math.max(-1, Math.min(1, s)) * 32767; }
         send(header(T_ACHUNK, true, ts, half));
       }
     }
@@ -329,50 +431,120 @@ function stopAudio() {
   try { aenc && aenc.state !== "closed" && aenc.close(); } catch {}
   anode = actx = aenc = null;
 }
+(function drawMeter() {
+  const lvl = micOn ? Math.min(1, micLevel * 4) : 0;
+  const bar = $("meter").firstElementChild;
+  bar.style.height = Math.round(lvl * 100) + "%";
+  bar.style.background = lvl > 0.9 ? "#e22" : lvl > 0.6 ? "#fc2" : "#2c2";
+  requestAnimationFrame(drawMeter);
+})();
+
+// ---------- Twitch chat (read only, no login needed) ----------
+let chatWs = null;
+const NAME_COLORS = ["#ff7f7f", "#7fbfff", "#9f9", "#ffbf7f", "#d7a6ff", "#7fffd4", "#ffd77f"];
+function startChat() {
+  stopChat();
+  if (!chatOn || !TWITCH) return;
+  chatWs = new WebSocket("wss://irc-ws.chat.twitch.tv:443");
+  chatWs.onopen = () => {
+    chatWs.send("CAP REQ :twitch.tv/tags");
+    chatWs.send("PASS SCHMOOPIIE");
+    chatWs.send("NICK justinfan" + Math.floor(10000 + Math.random() * 80000));
+    chatWs.send("JOIN #" + TWITCH);
+  };
+  chatWs.onmessage = (ev) => {
+    for (const line of String(ev.data).split("\r\n")) {
+      if (line.startsWith("PING")) { chatWs.send("PONG :tmi.twitch.tv"); continue; }
+      const m = line.match(/^(?:@(\S+) )?:(\w+)!\S+ PRIVMSG #\S+ :(.*)$/);
+      if (!m) continue;
+      const tags = Object.fromEntries((m[1] || "").split(";").map((kv) => kv.split("=")));
+      addChat(tags["display-name"] || m[2], m[3], tags.color);
+    }
+  };
+  chatWs.onclose = () => { if (chatOn && chatWs) setTimeout(() => chatOn && startChat(), 3000); };
+}
+function stopChat() { if (chatWs) { const c = chatWs; chatWs = null; c.onclose = null; c.close(); } $("chat").innerHTML = ""; }
+function addChat(name, text, color) {
+  const box = $("chat");
+  const row = document.createElement("div");
+  const b = document.createElement("b");
+  b.textContent = name + ": ";
+  b.style.color = color || NAME_COLORS[[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % NAME_COLORS.length];
+  row.appendChild(b);
+  row.appendChild(document.createTextNode(text));
+  box.appendChild(row);
+  while (box.children.length > 6) box.firstElementChild.remove();
+  setTimeout(() => row.remove(), 45000);
+}
+$("chatbtn").classList.toggle("on", chatOn);
+$("chatbtn").onclick = () => {
+  chatOn = !chatOn; store("solocam.chat", chatOn ? "1" : "0");
+  $("chatbtn").classList.toggle("on", chatOn);
+  chatOn ? startChat() : stopChat();
+};
 
 // ---------- live ----------
 async function start() {
-  if (!KEY) { $("keybox").style.display = "flex"; return; }
+  if (!KEY) { openSetup(); return; }
   if (!("VideoEncoder" in window)) { showErr("This browser can't stream. Use Chrome on Android or Safari on iPhone (iOS 17+)."); return; }
   try { if (!stream) await openCamera(); } catch (e) { showErr("Camera: " + e.message); return; }
+  if (actx && actx.state !== "running") await actx.resume().catch(() => {});
   live = true; frameNo = 0; forceKey = true; vsize = null; lastVConf = null;
+  abrBitrate = QUALITY[quality].bitrate; goodSecs = 0;
   $("go").textContent = "End stream"; $("go").classList.add("stop");
   connect();
-  try { await startAudio(); } catch (e) { showErr("Mic: " + e.message); }
-  startFrameLoop();
+  if (lastAConf) setTimeout(() => send(lastAConf), 300);
+  frameTimer = setInterval(pumpFrame, 1000 / QUALITY[quality].fps);
   try { wakeLock = await navigator.wakeLock.request("screen"); } catch {}
   setBadge();
 }
-function stop() {
+function stop(onPurpose = true) {
+  if (onPurpose) sendJSON({ t: "end" });
   live = false;
-  stopFrameLoop(); stopAudio();
+  if (frameTimer) clearInterval(frameTimer); frameTimer = null;
   try { venc && venc.state !== "closed" && venc.close(); } catch {}
   venc = null; vsize = null;
-  if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  const w = ws; ws = null;
+  if (w) { w.onclose = null; setTimeout(() => w.close(), 150); }
   try { wakeLock && wakeLock.release(); } catch {}
   wakeLock = null;
   $("go").textContent = "Go live"; $("go").classList.remove("stop");
-  $("info").textContent = "";
-  setBadge();
+  $("info").textContent = ""; $("scenes").style.display = "none";
+  setBadge(); showHealth();
 }
 $("go").onclick = () => (live ? stop() : start());
 
 document.addEventListener("visibilitychange", async () => {
-  if (document.visibilityState === "visible" && live) {
-    try { wakeLock = await navigator.wakeLock.request("screen"); } catch {}
-    if (stream && stream.getVideoTracks().every((t) => t.readyState === "ended")) { try { await openCamera(); } catch {} }
-  }
+  if (document.visibilityState !== "visible") return;
+  if (live) { try { wakeLock = await navigator.wakeLock.request("screen"); } catch {} }
+  if (stream && stream.getVideoTracks().every((t) => t.readyState === "ended")) { try { await openCamera(); } catch {} }
 });
 
+// ---------- once a second: auto quality, ping, phone stats ----------
+let battery = null;
+if (navigator.getBattery) navigator.getBattery().then((b) => (battery = b)).catch(() => {});
+let tick = 0;
 setInterval(() => {
-  if (!live) return;
-  const kbps = Math.round((sentBytes * 8) / 1000 / 2);
-  sentBytes = 0;
-  const s = vsize ? `${vsize.h > vsize.w ? vsize.w : vsize.h}p` : "";
-  $("info").textContent = `${s} ${kbps} kbps · ${viewerCount} watching`;
+  tick++;
+  autoQuality();
+  encFps = encodedThisSec; encodedThisSec = 0;
+  if (live) sendJSON({ t: "ping", ts: performance.now() });
+  const state = showHealth();
   setBadge();
-}, 2000);
+  if (!live || tick % 2) return;
+  const kbps = Math.round((sentBytes * 8) / 1000 / 2); sentBytes = 0;
+  const res = vsize ? Math.min(vsize.w, vsize.h) + "p" : "";
+  const pc = pcStats && Date.now() - pcStats.got < 6000 ? ` · PC ${pcStats.fps} fps` : "";
+  $("info").textContent = `${res} ${kbps} kbps${pc}`;
+  const c = navigator.connection || {};
+  sendJSON({
+    t: "tele", state, kbps, target: Math.round(abrBitrate / 1000), res, fps: encFps, rtt,
+    battery: battery ? Math.round(battery.level * 100) : null, charging: battery ? battery.charging : null,
+    net: c.type || c.effectiveType || null, downlink: c.downlink || null, mic: micOn, viewers: viewerCount,
+  });
+}, 1000);
 
+if (chatOn) startChat();
 openCamera().catch((e) => showErr("Camera: " + e.message + ". Allow camera and mic access, then reload."));
 </script>
 </body>
