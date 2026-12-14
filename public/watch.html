@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>solocam watch</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #fff; font: 14px/1.3 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  body.clean { background: transparent; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: contain; }
+  body.fill canvas { object-fit: cover; }
+  #status { position: fixed; left: 12px; top: 12px; padding: 4px 8px; background: rgba(0,0,0,.6); font-size: 13px; font-variant-numeric: tabular-nums; }
+  #sound { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(0,0,0,.35); cursor: pointer; }
+  #sound span { padding: 10px 14px; border: 1px solid #fff; background: #000; font-weight: 600; }
+  body.clean #status { display: none; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1280" height="720"></canvas>
+<div id="status">Connecting…</div>
+<div id="sound"><span>Click for sound</span></div>
+<script>
+// URL options: ?key=…  &clean=1 (no text, for Meld)  &fill=1 (crop to fill)  &mute=1
+const p = new URLSearchParams(location.search);
+const KEY = p.get("key") || "";
+const CLEAN = p.get("clean") === "1";
+const MUTE = p.get("mute") === "1";
+if (CLEAN) document.body.classList.add("clean");
+if (p.get("fill") === "1") document.body.classList.add("fill");
+
+const T_VCONF = 1, T_VCHUNK = 2, T_ACONF = 3, T_ACHUNK = 4;
+const CODECS = ["avc1.42E01F", "vp8", "vp09.00.10.08"];
+const cv = document.getElementById("c");
+const ctx2d = cv.getContext("2d", { alpha: true });
+const statusEl = document.getElementById("status");
+
+let ws = null, live = false, vdec = null, waitKey = true, frames = 0, shownFps = 0, lastFrameAt = 0;
+let adec = null, acodec = null, arate = 48000, actx = null, nextT = 0;
+window.__stats = { frames: 0, audio: 0, codec: null };
+
+function status(t) { statusEl.textContent = t; }
+
+async function caps() {
+  const ok = [];
+  for (const codec of CODECS) {
+    try { if ((await VideoDecoder.isConfigSupported({ codec, codedWidth: 1280, codedHeight: 720 })).supported) ok.push(codec); } catch {}
+  }
+  return ok;
+}
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/ws?role=watch&key=${encodeURIComponent(KEY)}`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = async () => ws.send(JSON.stringify({ t: "caps", caps: await caps() }));
+  ws.onmessage = (ev) => {
+    if (typeof ev.data === "string") {
+      const m = JSON.parse(ev.data);
+      if (m.t === "live") { live = m.live; if (!live) clearScreen(); updateStatus(); }
+      return;
+    }
+    handle(new Uint8Array(ev.data));
+  };
+  ws.onclose = (ev) => {
+    status(ev.code === 1006 && !live ? "Can't connect (check the key in the URL)" : "Reconnecting…");
+    setTimeout(connect, 1500);
+  };
+}
+
+function askKey() { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: "keyframe" })); }
+function clearScreen() { ctx2d.clearRect(0, 0, cv.width, cv.height); if (!CLEAN) { ctx2d.fillStyle = "#000"; ctx2d.fillRect(0, 0, cv.width, cv.height); } }
+
+function fromB64(s) { const bin = atob(s); const a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return a; }
+
+function handle(buf) {
+  const type = buf[0], key = (buf[1] & 1) === 1;
+  const ts = new DataView(buf.buffer, buf.byteOffset).getFloat64(2, true);
+  const payload = buf.subarray(10);
+
+  if (type === T_VCONF) {
+    const c = JSON.parse(new TextDecoder().decode(payload));
+    if (vdec && vdec.state !== "closed") vdec.close();
+    vdec = new VideoDecoder({
+      output: (frame) => {
+        if (cv.width !== frame.displayWidth || cv.height !== frame.displayHeight) { cv.width = frame.displayWidth; cv.height = frame.displayHeight; }
+        ctx2d.drawImage(frame, 0, 0);
+        frame.close();
+        frames++; window.__stats.frames++; lastFrameAt = performance.now();
+      },
+      error: (e) => { console.warn("decoder", e); waitKey = true; askKey(); vdec = null; },
+    });
+    const cfg = { codec: c.codec, codedWidth: c.codedWidth, codedHeight: c.codedHeight, optimizeForLatency: true };
+    if (c.description) cfg.description = fromB64(c.description);
+    vdec.configure(cfg);
+    window.__stats.codec = c.codec;
+    waitKey = true;
+    return;
+  }
+  if (type === T_VCHUNK) {
+    if (!vdec || vdec.state !== "configured") return;
+    if (waitKey && !key) return;
+    if (vdec.decodeQueueSize > 4) { waitKey = true; askKey(); return; } // falling behind: skip to the next keyframe
+    waitKey = false;
+    vdec.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: ts, data: payload }));
+    return;
+  }
+  if (type === T_ACONF) {
+    const c = JSON.parse(new TextDecoder().decode(payload));
+    acodec = c.codec; arate = c.sampleRate;
+    if (adec && adec.state !== "closed") adec.close();
+    adec = null;
+    if (acodec === "opus" && "AudioDecoder" in window) {
+      adec = new AudioDecoder({
+        output: (ad) => {
+          const n = ad.numberOfFrames, out = new Float32Array(n);
+          ad.copyTo(out, { planeIndex: 0, format: "f32-planar" });
+          play(out, ad.sampleRate);
+          ad.close();
+        },
+        error: (e) => console.warn("audio", e),
+      });
+      adec.configure({ codec: "opus", sampleRate: c.sampleRate, numberOfChannels: c.channels || 1 });
+    }
+    return;
+  }
+  if (type === T_ACHUNK) {
+    window.__stats.audio++;
+    if (MUTE) return;
+    if (acodec === "opus" && adec && adec.state === "configured") {
+      adec.decode(new EncodedAudioChunk({ type: "key", timestamp: ts, data: payload }));
+    } else if (acodec === "pcm") {
+      const pcm = new Int16Array(payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength));
+      const out = new Float32Array(pcm.length);
+      for (let i = 0; i < pcm.length; i++) out[i] = pcm[i] / 32768;
+      play(out, arate);
+    }
+  }
+}
+
+// Audio plays ~120 ms behind arrival; if it ever drifts past 400 ms it snaps back.
+function ensureAudio() {
+  if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
+  if (actx.state === "suspended") {
+    actx.resume().catch(() => {});
+    if (!CLEAN) document.getElementById("sound").style.display = "flex";
+  }
+}
+document.getElementById("sound").onclick = () => { actx && actx.resume(); document.getElementById("sound").style.display = "none"; };
+document.addEventListener("click", () => actx && actx.resume());
+
+function play(samples, rate) {
+  ensureAudio();
+  if (actx.state !== "running") return;
+  document.getElementById("sound").style.display = "none";
+  const buf = actx.createBuffer(1, samples.length, rate);
+  buf.copyToChannel(samples, 0);
+  const src = actx.createBufferSource();
+  src.buffer = buf; src.connect(actx.destination);
+  const now = actx.currentTime;
+  if (nextT < now + 0.03 || nextT > now + 0.4) nextT = now + 0.12;
+  src.start(nextT);
+  nextT += buf.duration;
+}
+
+function updateStatus() {
+  if (!live) return status("Waiting for phone…");
+  const stale = performance.now() - lastFrameAt > 3000;
+  status(stale ? "Live, waiting for video…" : `Live · ${cv.width}×${cv.height} · ${shownFps} fps`);
+}
+setInterval(() => { shownFps = frames; frames = 0; updateStatus(); if (live && performance.now() - lastFrameAt > 3000) askKey(); }, 1000);
+
+if (!("VideoDecoder" in window)) status("This browser can't play the stream.");
+else if (!KEY) status("Add ?key=YOUR_KEY to the URL");
+else { clearScreen(); connect(); }
+</script>
+</body>
+</html>

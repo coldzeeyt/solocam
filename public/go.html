@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>solocam</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #000; color: #fff; font: 15px/1.3 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; -webkit-tap-highlight-color: transparent; }
+  body { display: flex; flex-direction: column; height: 100dvh; }
+  #stage { position: relative; flex: 1; min-height: 0; background: #111; overflow: hidden; }
+  #preview { width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #preview.mirror { transform: scaleX(-1); }
+  #badge { position: absolute; top: max(12px, env(safe-area-inset-top)); left: 12px; padding: 4px 8px; background: rgba(0,0,0,.6); font-weight: 600; font-size: 13px; letter-spacing: .04em; }
+  #badge.live { background: #d11; }
+  #info { position: absolute; top: max(12px, env(safe-area-inset-top)); right: 12px; padding: 4px 8px; background: rgba(0,0,0,.6); font-size: 13px; font-variant-numeric: tabular-nums; }
+  #bar { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: #000; }
+  button, select { height: 48px; border: 1px solid #444; border-radius: 0; background: #1a1a1a; color: #fff; font: inherit; font-weight: 600; appearance: none; -webkit-appearance: none; }
+  select { padding: 0 10px; text-align: center; }
+  button:active { background: #2a2a2a; }
+  #go { grid-column: 1 / -1; height: 56px; background: #fff; color: #000; border-color: #fff; font-size: 17px; }
+  #go.stop { background: #d11; color: #fff; border-color: #d11; }
+  button.off { color: #888; text-decoration: line-through; }
+  #keybox { position: absolute; inset: 0; display: none; flex-direction: column; justify-content: center; gap: 10px; padding: 24px; background: #000; }
+  #keybox input { height: 48px; border: 1px solid #444; border-radius: 0; background: #111; color: #fff; padding: 0 12px; font: inherit; }
+  #err { position: absolute; left: 12px; right: 12px; bottom: 12px; padding: 8px 10px; background: rgba(160,0,0,.9); font-size: 13px; display: none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <video id="preview" playsinline muted autoplay></video>
+  <div id="badge">OFFLINE</div>
+  <div id="info"></div>
+  <div id="err"></div>
+  <div id="keybox">
+    <div style="font-weight:600;font-size:17px">Stream key</div>
+    <input id="keyin" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button id="keysave">Save</button>
+  </div>
+</div>
+<div id="bar">
+  <button id="flip">Flip</button>
+  <button id="mic">Mic</button>
+  <select id="quality">
+    <option value="low">Low</option>
+    <option value="normal" selected>Normal</option>
+    <option value="high">High</option>
+  </select>
+  <button id="go">Go live</button>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const QUALITY = {
+  low:    { long: 960,  short: 540,  fps: 30, bitrate: 1_000_000 },
+  normal: { long: 1280, short: 720,  fps: 30, bitrate: 2_000_000 },
+  high:   { long: 1920, short: 1080, fps: 30, bitrate: 4_000_000 },
+};
+const CODECS = ["avc1.42E01F", "vp8", "vp09.00.10.08"];
+const T_VCONF = 1, T_VCHUNK = 2, T_ACONF = 3, T_ACHUNK = 4;
+
+function store(k, v) { try { v === undefined ? null : localStorage.setItem(k, v); return localStorage.getItem(k); } catch { return null; } }
+const params = new URLSearchParams(location.search);
+let KEY = params.get("key") || store("solocam.key");
+if (params.get("key")) store("solocam.key", params.get("key"));
+
+let facing = store("solocam.facing") || "environment";
+let micOn = true;
+let quality = store("solocam.quality") || "normal";
+$("quality").value = quality;
+
+let stream = null, ws = null, live = false;
+let venc = null, vcodec = null, vsize = null, frameNo = 0, forceKey = true, dropping = false;
+let lastVConf = null, lastAConf = null;
+let aenc = null, actx = null, anode = null, apcm = false, aBuf = [], aBufLen = 0, aTs = 0;
+let viewerCaps = null, viewerCount = 0;
+let canvas = null, c2d = null, frameTimer = null;
+let wakeLock = null, reconnectDelay = 500, sentBytes = 0, rateShown = 0;
+
+function showErr(msg) { const e = $("err"); e.textContent = msg; e.style.display = msg ? "block" : "none"; }
+function setBadge() {
+  const b = $("badge");
+  const connected = ws && ws.readyState === 1;
+  b.className = live && connected ? "live" : "";
+  b.textContent = !live ? "OFFLINE" : connected ? "LIVE" : "CONNECTING";
+}
+
+// ---------- key ----------
+if (!KEY) { $("keybox").style.display = "flex"; }
+$("keysave").onclick = () => {
+  KEY = $("keyin").value.trim();
+  if (!KEY) return;
+  store("solocam.key", KEY);
+  $("keybox").style.display = "none";
+};
+
+// ---------- camera ----------
+async function openCamera() {
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  const q = QUALITY[quality];
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: facing, width: { ideal: q.long }, height: { ideal: q.short }, frameRate: { ideal: q.fps } },
+    audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+  });
+  stream.getAudioTracks().forEach((t) => (t.enabled = micOn));
+  const v = $("preview");
+  v.srcObject = stream;
+  v.classList.toggle("mirror", facing === "user");
+  await v.play().catch(() => {});
+  if (live) { await startAudio(); vsize = null; }
+}
+
+$("flip").onclick = async () => {
+  facing = facing === "user" ? "environment" : "user";
+  store("solocam.facing", facing);
+  try { await openCamera(); } catch (e) { showErr("Camera: " + e.message); }
+};
+$("mic").onclick = () => {
+  micOn = !micOn;
+  $("mic").classList.toggle("off", !micOn);
+  if (stream) stream.getAudioTracks().forEach((t) => (t.enabled = micOn));
+};
+$("quality").onchange = async () => {
+  quality = $("quality").value;
+  store("solocam.quality", quality);
+  try { await openCamera(); } catch (e) { showErr("Camera: " + e.message); }
+  vsize = null; // forces encoder reconfigure
+};
+
+// ---------- connection ----------
+function connect() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/ws?role=send&key=${encodeURIComponent(KEY)}`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => {
+    reconnectDelay = 500;
+    showErr("");
+    forceKey = true; dropping = false;
+    if (lastVConf) ws.send(lastVConf);
+    if (lastAConf) ws.send(lastAConf);
+    setBadge();
+  };
+  ws.onmessage = (ev) => {
+    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    if (m.t === "keyframe") forceKey = true;
+    if (m.t === "viewers") {
+      viewerCount = m.n; viewerCaps = m.caps;
+      chooseCodec().then((c) => { if (c !== vcodec) vsize = null; });
+    }
+    if (m.t === "replaced") { showErr("Another phone took over the stream."); stop(); }
+  };
+  ws.onclose = (ev) => {
+    setBadge();
+    if (ev.code === 1006 && reconnectDelay > 4000) showErr("Can't reach the server. Retrying…");
+    if (live) { setTimeout(() => live && connect(), reconnectDelay); reconnectDelay = Math.min(reconnectDelay * 2, 8000); }
+  };
+}
+
+function header(type, key, tsUs, payload) {
+  const out = new Uint8Array(10 + payload.byteLength);
+  out[0] = type; out[1] = key ? 1 : 0;
+  new DataView(out.buffer).setFloat64(2, tsUs, true);
+  out.set(new Uint8Array(payload.buffer ? payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength) : payload), 10);
+  return out;
+}
+function jsonMsg(type, obj) { return header(type, false, 0, new TextEncoder().encode(JSON.stringify(obj))); }
+function send(buf) { if (ws && ws.readyState === 1) { ws.send(buf); sentBytes += buf.byteLength; } }
+function b64(buf) { let s = ""; const a = new Uint8Array(buf); for (let i = 0; i < a.length; i++) s += String.fromCharCode(a[i]); return btoa(s); }
+
+// ---------- video ----------
+function targetSize() {
+  const v = $("preview"), q = QUALITY[quality];
+  const w = v.videoWidth, h = v.videoHeight;
+  if (!w || !h) return null;
+  const long = Math.max(w, h), short = Math.min(w, h);
+  const s = Math.min(1, q.long / long, q.short / short);
+  return { w: Math.round(w * s / 2) * 2, h: Math.round(h * s / 2) * 2 };
+}
+
+async function chooseCodec() {
+  const size = targetSize() || { w: 1280, h: 720 };
+  for (const codec of CODECS) {
+    if (viewerCaps && !viewerCaps.includes(codec)) continue;
+    const cfg = encCfg(codec, size);
+    try { if ((await VideoEncoder.isConfigSupported(cfg)).supported) return codec; } catch {}
+  }
+  return null;
+}
+function encCfg(codec, size) {
+  const q = QUALITY[quality];
+  const cfg = { codec, width: size.w, height: size.h, bitrate: q.bitrate, framerate: q.fps, latencyMode: "realtime", bitrateMode: "variable" };
+  if (codec.startsWith("avc1")) cfg.avc = { format: "annexb" };
+  return cfg;
+}
+
+async function configureVideo(size) {
+  const codec = await chooseCodec();
+  if (!codec) { showErr("This phone can't encode a format the watch page can play."); return false; }
+  if (venc && venc.state !== "closed") venc.close();
+  venc = new VideoEncoder({
+    output: (chunk, meta) => {
+      if (meta && meta.decoderConfig) {
+        const d = meta.decoderConfig;
+        lastVConf = jsonMsg(T_VCONF, { codec: d.codec || codec, codedWidth: d.codedWidth || size.w, codedHeight: d.codedHeight || size.h, description: d.description ? b64(d.description) : null });
+        send(lastVConf);
+      }
+      const key = chunk.type === "key";
+      if (dropping && !key) return;
+      if (ws && ws.bufferedAmount > 1_000_000 && !key) { dropping = true; forceKey = true; return; }
+      dropping = false;
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      send(header(T_VCHUNK, key, chunk.timestamp, data));
+    },
+    error: (e) => { showErr("Encoder: " + e.message); vsize = null; },
+  });
+  venc.configure(encCfg(codec, size));
+  vcodec = codec; vsize = size; forceKey = true;
+  canvas = new OffscreenCanvas(size.w, size.h);
+  c2d = canvas.getContext("2d", { alpha: false });
+  return true;
+}
+
+let busy = false;
+async function pumpFrame() {
+  if (!live || busy) return;
+  busy = true;
+  try {
+    const size = targetSize();
+    if (!size) return;
+    if (!vsize || size.w !== vsize.w || size.h !== vsize.h || !venc || venc.state !== "configured") {
+      if (!(await configureVideo(size))) return;
+    }
+    if (venc.encodeQueueSize > 2) { forceKey = true; return; } // phone is struggling: skip a frame
+    c2d.drawImage($("preview"), 0, 0, size.w, size.h);
+    const frame = new VideoFrame(canvas, { timestamp: Math.round(performance.now() * 1000) });
+    const q = QUALITY[quality];
+    const key = forceKey || frameNo % (q.fps * 2) === 0;
+    venc.encode(frame, { keyFrame: key });
+    frame.close();
+    if (key) forceKey = false;
+    frameNo++;
+  } catch (e) {
+    showErr("Video: " + e.message); vsize = null;
+  } finally { busy = false; }
+}
+
+function startFrameLoop() {
+  stopFrameLoop();
+  const fps = QUALITY[quality].fps;
+  frameTimer = setInterval(pumpFrame, 1000 / fps);
+}
+function stopFrameLoop() { if (frameTimer) clearInterval(frameTimer); frameTimer = null; }
+
+// ---------- audio ----------
+const WORKLET = `
+class Grab extends AudioWorkletProcessor {
+  process(inputs) { const ch = inputs[0] && inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
+}
+registerProcessor("grab", Grab);`;
+
+async function startAudio() {
+  stopAudio();
+  if (!stream || !stream.getAudioTracks().length) return;
+  actx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+  await actx.resume().catch(() => {});
+  const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
+  await actx.audioWorklet.addModule(url);
+  const src = actx.createMediaStreamSource(stream);
+  anode = new AudioWorkletNode(actx, "grab");
+  const sink = actx.createGain(); sink.gain.value = 0;
+  src.connect(anode); anode.connect(sink); sink.connect(actx.destination);
+
+  const rate = actx.sampleRate;
+  apcm = true;
+  if ("AudioEncoder" in window && rate === 48000) {
+    const cfg = { codec: "opus", sampleRate: 48000, numberOfChannels: 1, bitrate: 64000 };
+    try {
+      if ((await AudioEncoder.isConfigSupported(cfg)).supported) {
+        aenc = new AudioEncoder({
+          output: (chunk, meta) => {
+            const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data);
+            send(header(T_ACHUNK, true, chunk.timestamp, data));
+          },
+          error: () => { aenc = null; apcm = true; },
+        });
+        aenc.configure(cfg);
+        apcm = false;
+        lastAConf = jsonMsg(T_ACONF, { codec: "opus", sampleRate: 48000, channels: 1 });
+      }
+    } catch {}
+  }
+  if (apcm) lastAConf = jsonMsg(T_ACONF, { codec: "pcm", sampleRate: rate / 2, channels: 1 });
+  send(lastAConf);
+
+  const block = apcm ? 1920 : 960; // 40 ms of PCM, 20 ms per Opus frame
+  aBuf = []; aBufLen = 0;
+  anode.port.onmessage = (ev) => {
+    if (!live) return;
+    aBuf.push(ev.data); aBufLen += ev.data.length;
+    while (aBufLen >= block) {
+      const out = new Float32Array(block); let off = 0;
+      while (off < block) {
+        const head = aBuf[0], need = block - off;
+        if (head.length <= need) { out.set(head, off); off += head.length; aBuf.shift(); }
+        else { out.set(head.subarray(0, need), off); aBuf[0] = head.subarray(need); off += need; }
+      }
+      aBufLen -= block;
+      const ts = Math.round(performance.now() * 1000);
+      if (!apcm && aenc && aenc.state === "configured") {
+        const ad = new AudioData({ format: "f32-planar", sampleRate: 48000, numberOfFrames: block, numberOfChannels: 1, timestamp: ts, data: out });
+        aenc.encode(ad); ad.close();
+      } else {
+        const half = new Int16Array(block / 2);
+        for (let i = 0; i < half.length; i++) {
+          const s = (out[2 * i] + out[2 * i + 1]) / 2;
+          half[i] = Math.max(-1, Math.min(1, s)) * 32767;
+        }
+        send(header(T_ACHUNK, true, ts, half));
+      }
+    }
+  };
+}
+function stopAudio() {
+  try { anode && anode.disconnect(); } catch {}
+  try { actx && actx.close(); } catch {}
+  try { aenc && aenc.state !== "closed" && aenc.close(); } catch {}
+  anode = actx = aenc = null;
+}
+
+// ---------- live ----------
+async function start() {
+  if (!KEY) { $("keybox").style.display = "flex"; return; }
+  if (!("VideoEncoder" in window)) { showErr("This browser can't stream. Use Chrome on Android or Safari on iPhone (iOS 17+)."); return; }
+  try { if (!stream) await openCamera(); } catch (e) { showErr("Camera: " + e.message); return; }
+  live = true; frameNo = 0; forceKey = true; vsize = null; lastVConf = null;
+  $("go").textContent = "End stream"; $("go").classList.add("stop");
+  connect();
+  try { await startAudio(); } catch (e) { showErr("Mic: " + e.message); }
+  startFrameLoop();
+  try { wakeLock = await navigator.wakeLock.request("screen"); } catch {}
+  setBadge();
+}
+function stop() {
+  live = false;
+  stopFrameLoop(); stopAudio();
+  try { venc && venc.state !== "closed" && venc.close(); } catch {}
+  venc = null; vsize = null;
+  if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  try { wakeLock && wakeLock.release(); } catch {}
+  wakeLock = null;
+  $("go").textContent = "Go live"; $("go").classList.remove("stop");
+  $("info").textContent = "";
+  setBadge();
+}
+$("go").onclick = () => (live ? stop() : start());
+
+document.addEventListener("visibilitychange", async () => {
+  if (document.visibilityState === "visible" && live) {
+    try { wakeLock = await navigator.wakeLock.request("screen"); } catch {}
+    if (stream && stream.getVideoTracks().every((t) => t.readyState === "ended")) { try { await openCamera(); } catch {} }
+  }
+});
+
+setInterval(() => {
+  if (!live) return;
+  const kbps = Math.round((sentBytes * 8) / 1000 / 2);
+  sentBytes = 0;
+  const s = vsize ? `${vsize.h > vsize.w ? vsize.w : vsize.h}p` : "";
+  $("info").textContent = `${s} ${kbps} kbps · ${viewerCount} watching`;
+  setBadge();
+}, 2000);
+
+openCamera().catch((e) => showErr("Camera: " + e.message + ". Allow camera and mic access, then reload."));
+</script>
+</body>
+</html>
